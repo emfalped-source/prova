@@ -513,10 +513,13 @@ function telaLista() {
   }
   $('#app').innerHTML = '<div class="stack">' +
     '<div class="row spread"><div><div class="eyebrow">Área do professor</div><h1>Provas online</h1></div><div class="row"><button class="btn" id="verPins">PINs dos estudantes</button><button class="btn primary" id="nova">+ Nova prova</button></div></div>' +
+    avisoRascunho() +
     '<section class="panel stack">' + (minhas.length ? minhas.map(card).join('') : '<p class="hint" style="margin:0">Você ainda não criou nenhuma prova online. Toque em Nova prova para começar.</p>') + '</section>' +
     (outras.length ? '<h2>Provas de outros professores</h2><section class="panel stack">' + outras.map(card).join('') + '</section>' : '') +
     '<div class="notice ok">Como aplicar: abra a prova, escreva o código no quadro e peça aos alunos para abrirem esta página no tablet. As notas vão direto para a planilha e aparecem também na aba Notas do Corretor EMFAL.</div></div>';
   $('#nova').onclick = function () { abrirEditor(null); };
+  var rc = $('#rascCont'); if (rc) rc.onclick = function () { var r = pegar(chaveRascProva()); if (!r) return; P.ed = r.ed; P.tela = 'editar'; P.erro = ''; render(); window.scrollTo(0, 0); };
+  var rd = $('#rascDesc'); if (rd) rd.onclick = function () { modal('Descartar o rascunho?', 'O que você escreveu nesta prova e ainda não salvou será apagado deste aparelho.', [['Cancelar', fecharModal, 'ghost'], ['Descartar', function () { fecharModal(); guardar(chaveRascProva(), null); telaLista(); }, 'danger']]); };
   $('#verPins').onclick = function () { P.tela = 'pins'; P.pins = null; render(); window.scrollTo(0, 0); };
   document.querySelectorAll('[data-editar]').forEach(function (b) { b.onclick = function () { abrirEditor(b.dataset.editar); }; });
   document.querySelectorAll('[data-abrir]').forEach(function (b) { b.onclick = function () { mudar(b.dataset.abrir, true); }; });
@@ -532,6 +535,28 @@ function telaLista() {
 function mudar(id, abrir) {
   chamar(abrir ? 'Abrindo a prova...' : 'Fechando a prova...', 'onlineAbrirFechar', id, abrir).then(function (r) { P.dados = r; telaLista(); })
     .catch(function (e) { modal('Não deu certo', e.message, [['OK', fecharModal, 'primary']]); });
+}
+
+// ----- rascunho da prova em edição -----
+// A prova só vai para os alunos quando o professor toca em Salvar prova (e depois em Abrir).
+// Até lá, o que ele digita fica guardado neste aparelho: se o app fechar, o rascunho volta na lista.
+function chaveRascProva() { return 'prova_rascunho_' + (SESS && SESS.eu ? SESS.eu.usuario : ''); }
+var tRascProva = null;
+function guardarRascProva() {
+  clearTimeout(tRascProva);
+  tRascProva = setTimeout(function () {
+    var e = P.ed; if (P.tela !== 'editar' || !e) return;
+    ['eNome', 'eTipo', 'eDur', 'eVal'].forEach(function (id) { var el = document.getElementById(id); if (el) e[{ eNome: 'nome', eTipo: 'tipo', eDur: 'duracao', eVal: 'valor' }[id]] = el.value; });
+    var vazio = !e.id && !String(e.nome || '').trim() && !e.questoes.some(function (q) { return String(q.enunciado || '').trim() || q.alts.some(function (a) { return String(a || '').trim(); }); });
+    guardar(chaveRascProva(), vazio ? null : { ed: e, em: Date.now() });
+  }, 400);
+}
+['input', 'change', 'click'].forEach(function (ev) { document.addEventListener(ev, guardarRascProva); });
+window.addEventListener('pagehide', function () { if (tRascProva) { clearTimeout(tRascProva); var e = P.ed; if (P.tela === 'editar' && e) guardar(chaveRascProva(), { ed: e, em: Date.now() }); } });
+function avisoRascunho() {
+  var r = pegar(chaveRascProva()); if (!r || !r.ed) return '';
+  return '<div class="notice warn row spread"><span>Você tem uma prova que ainda não foi salva: <b>' + esc(r.ed.nome || 'Sem nome') + '</b> (' + r.ed.questoes.length + ' questão' + (r.ed.questoes.length > 1 ? 'ões' : '') + ').</span>' +
+    '<span class="row"><button class="btn small primary" id="rascCont">Continuar editando</button><button class="btn small ghost" id="rascDesc">Descartar</button></span></div>';
 }
 
 // ----- editor -----
@@ -586,13 +611,13 @@ function telaEditor() {
   document.querySelectorAll('[data-certa]').forEach(function (r) { r.onchange = function () { lerCampos(); e.questoes[+r.dataset.certa].certa = +r.value; telaEditor(); }; });
   document.querySelectorAll('[data-del]').forEach(function (b) { b.onclick = function () { lerCampos(); e.questoes.splice(+b.dataset.del, 1); telaEditor(); }; });
   $('#addQ').onclick = function () { lerCampos(); e.questoes.push({ enunciado: '', alts: ['', '', '', '', ''], certa: -1 }); telaEditor(); var el = $('#en-' + (e.questoes.length - 1)); if (el) el.focus(); };
-  function cancelar() { P.tela = 'lista'; P.ed = null; P.erro = ''; render(); }
+  function cancelar() { guardar(chaveRascProva(), null); P.tela = 'lista'; P.ed = null; P.erro = ''; render(); }
   $('#cancelar').onclick = cancelar; $('#cancelar2').onclick = cancelar;
   $('#salvar').onclick = function () {
     lerCampos();
     var envio = { id: e.id, nome: e.nome, tipo: e.tipo, turmas: e.turmas, duracao: e.duracao, valor: e.valor, alternativas: e.alternativas, embaralhar: e.embaralhar, mostrarNota: e.mostrarNota, questoes: e.questoes };
     chamar('Salvando a prova...', 'onlineSalvar', envio).then(function (r) {
-      P.dados = r; P.tela = 'lista'; P.ed = null; P.erro = ''; render(); window.scrollTo(0, 0);
+      guardar(chaveRascProva(), null); P.dados = r; P.tela = 'lista'; P.ed = null; P.erro = ''; render(); window.scrollTo(0, 0);
     }).catch(function (err) { P.erro = err.message; telaEditor(); var x = document.querySelector('.erro'); if (x) x.scrollIntoView({ block: 'center' }); });
   };
 }
